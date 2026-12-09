@@ -49,8 +49,11 @@ func buildExpenseQuery(c *gin.Context, userID uuid.UUID) (*gorm.DB, expenseQuery
 	if page < 1 {
 		page = 1
 	}
-	if limit < 1 || limit > 100 {
+	if limit < 1 {
 		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
 	}
 
 	opts := expenseQueryOptions{
@@ -174,6 +177,23 @@ func GetExpenses(c *gin.Context) {
 		totalAmount = 0
 	}
 
+	// Per-currency totals for the same filtered set, so clients never sum pages themselves
+	totalsByCurrency := map[string]float64{}
+	var currencyRows []struct {
+		Currency string
+		Total    float64
+	}
+	if err := query.Session(&gorm.Session{}).
+		Select("expenses.currency AS currency, COALESCE(SUM(expenses.amount), 0) AS total").
+		Group("expenses.currency").
+		Scan(&currencyRows).Error; err != nil {
+		logger.Log.Errorw("Failed to calculate totals by currency", "error", err)
+	} else {
+		for _, row := range currencyRows {
+			totalsByCurrency[row.Currency] = row.Total
+		}
+	}
+
 	// Execute query with pagination
 	var expensesWithCategories []ExpenseWithCategory
 	offset := (opts.Page - 1) * opts.Limit
@@ -203,9 +223,10 @@ func GetExpenses(c *gin.Context) {
 		}
 
 		expenseResponses[i] = models.ExpenseResponse{
-			ID:     exp.ID.String(),
-			UserID: exp.UserID.String(),
-			Amount: exp.Amount,
+			ID:       exp.ID.String(),
+			UserID:   exp.UserID.String(),
+			Amount:   exp.Amount,
+			Currency: exp.Currency,
 			Category: models.CategoryBasic{
 				CategoryID:   exp.CategoryID.String(),
 				CategoryName: exp.CategoryName,
@@ -244,11 +265,12 @@ func GetExpenses(c *gin.Context) {
 		Success: true,
 		Data:    expenseResponses,
 		Pagination: &models.PaginationMetadata{
-			Page:        opts.Page,
-			Limit:       opts.Limit,
-			TotalCount:  int(totalCount),
-			TotalPages:  totalPages,
-			TotalAmount: totalAmount,
+			Page:             opts.Page,
+			Limit:            opts.Limit,
+			TotalCount:       int(totalCount),
+			TotalPages:       totalPages,
+			TotalAmount:      totalAmount,
+			TotalsByCurrency: totalsByCurrency,
 		},
 	}
 
@@ -320,12 +342,18 @@ func CreateExpense(c *gin.Context) {
 	}
 	tags := models.StringArray(tagValues)
 
+	currency := req.Currency
+	if currency == "" {
+		currency = "INR"
+	}
+
 	// Start transaction
 	err = db.DB.Transaction(func(tx *gorm.DB) error {
 		// Create expense
 		expense := models.Expense{
 			UserID:      userID,
 			Amount:      req.Amount,
+			Currency:    currency,
 			CategoryID:  req.CategoryID,
 			AccountID:   req.AccountID,
 			Date:        req.Date,
@@ -382,9 +410,10 @@ func CreateExpense(c *gin.Context) {
 
 	// Convert to ExpenseResponse
 	expenseResponse := models.ExpenseResponse{
-		ID:     expenseWithCategory.ID.String(),
-		UserID: expenseWithCategory.UserID.String(),
-		Amount: expenseWithCategory.Amount,
+		ID:       expenseWithCategory.ID.String(),
+		UserID:   expenseWithCategory.UserID.String(),
+		Amount:   expenseWithCategory.Amount,
+		Currency: expenseWithCategory.Currency,
 		Category: models.CategoryBasic{
 			CategoryID:   expenseWithCategory.CategoryID.String(),
 			CategoryName: expenseWithCategory.CategoryName,
@@ -462,6 +491,9 @@ func UpdateExpense(c *gin.Context) {
 	if req.Amount != nil {
 		updates["amount"] = *req.Amount
 	}
+	if req.Currency != nil {
+		updates["currency"] = *req.Currency
+	}
 	if req.CategoryID != nil {
 		updates["category_id"] = *req.CategoryID
 	}
@@ -534,9 +566,10 @@ func UpdateExpense(c *gin.Context) {
 
 	// Convert to ExpenseResponse
 	expenseResponse := models.ExpenseResponse{
-		ID:     expenseWithCategory.ID.String(),
-		UserID: expenseWithCategory.UserID.String(),
-		Amount: expenseWithCategory.Amount,
+		ID:       expenseWithCategory.ID.String(),
+		UserID:   expenseWithCategory.UserID.String(),
+		Amount:   expenseWithCategory.Amount,
+		Currency: expenseWithCategory.Currency,
 		Category: models.CategoryBasic{
 			CategoryID:   expenseWithCategory.CategoryID.String(),
 			CategoryName: expenseWithCategory.CategoryName,
@@ -656,7 +689,7 @@ func ExportExpensesCSV(c *gin.Context) {
 	writer := csv.NewWriter(c.Writer)
 	defer writer.Flush()
 
-	headers := []string{"Date", "Description", "Category", "Account", "Amount", "Tags", "Verified", "CreatedAt", "UpdatedAt"}
+	headers := []string{"Date", "Description", "Category", "Account", "Amount", "Currency", "Tags", "Verified", "CreatedAt", "UpdatedAt"}
 	if err := writer.Write(headers); err != nil {
 		logger.Log.Errorw("Failed to write CSV header", "error", err)
 		return
@@ -697,6 +730,7 @@ func ExportExpensesCSV(c *gin.Context) {
 				exp.CategoryName,
 				exp.AccountID.String(),
 				strconv.FormatFloat(exp.Amount, 'f', 2, 64),
+				exp.Currency,
 				strings.Join(tags, ";"),
 				strconv.FormatBool(exp.Verified),
 				exp.CreatedAt.Format(time.RFC3339),
