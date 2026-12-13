@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/sooraj1002/expense-tracker/api/middleware"
+	"github.com/sooraj1002/expense-tracker/config"
 	"github.com/sooraj1002/expense-tracker/db"
 	"github.com/sooraj1002/expense-tracker/logger"
 	"github.com/sooraj1002/expense-tracker/models"
@@ -39,6 +40,7 @@ func buildExpenseQuery(c *gin.Context, userID uuid.UUID) (*gorm.DB, expenseQuery
 	accountIDStr := c.Query("accountId")
 	categoryIDStr := c.Query("categoryId")
 	tagsParam := c.Query("tags")
+	currencyParam := strings.ToUpper(strings.TrimSpace(c.Query("currency")))
 	period := c.Query("period")
 	startDateStr := c.Query("startDate")
 	endDateStr := c.Query("endDate")
@@ -57,12 +59,15 @@ func buildExpenseQuery(c *gin.Context, userID uuid.UUID) (*gorm.DB, expenseQuery
 	}
 
 	opts := expenseQueryOptions{
-		Page:        page,
-		Limit:       limit,
-		OrderClause: "expenses.date DESC",
+		Page:  page,
+		Limit: limit,
+		// id is the final tiebreaker: many expenses share a timestamp (date-only entries are
+		// stored at a fixed time of day), and without a total order LIMIT/OFFSET pages can
+		// repeat one row and skip another.
+		OrderClause: "expenses.date DESC, expenses.created_at DESC, expenses.id DESC",
 	}
 	if sortOption == "updated" {
-		opts.OrderClause = "expenses.updated_at DESC"
+		opts.OrderClause = "expenses.updated_at DESC, expenses.id DESC"
 	}
 
 	query := db.DB.Table("expenses").
@@ -73,46 +78,50 @@ func buildExpenseQuery(c *gin.Context, userID uuid.UUID) (*gorm.DB, expenseQuery
 		Joins("LEFT JOIN categories ON expenses.category_id = categories.id").
 		Where("expenses.user_id = ?", userID)
 
-	// Handle date filtering with priority: period > custom range > month/year
+	// Handle date filtering with priority: period > custom range > month/year.
+	// All calendar boundaries are computed in the configured app timezone, not the
+	// server's (UTC) clock, so "today"/"this month" match what the user sees.
+	loc := config.AppLocation()
 	if period != "" {
-		now := time.Now()
+		now := time.Now().In(loc)
+		startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 		var startDate time.Time
 		switch period {
 		case "today":
-			startDate = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-			query = query.Where("expenses.date >= ?", startDate)
+			startDate = startOfToday
 		case "week":
 			weekday := int(now.Weekday())
 			if weekday == 0 {
 				weekday = 7
 			}
-			startDate = now.AddDate(0, 0, -(weekday - 1))
-			startDate = time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, startDate.Location())
-			query = query.Where("expenses.date >= ?", startDate)
+			startDate = startOfToday.AddDate(0, 0, -(weekday - 1))
 		case "month":
-			startDate = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-			query = query.Where("expenses.date >= ?", startDate)
+			startDate = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
 		case "year":
-			startDate = time.Date(now.Year(), 1, 1, 0, 0, 0, 0, now.Location())
+			startDate = time.Date(now.Year(), 1, 1, 0, 0, 0, 0, loc)
+		}
+		if !startDate.IsZero() {
 			query = query.Where("expenses.date >= ?", startDate)
 		}
 	} else if startDateStr != "" || endDateStr != "" {
 		if startDateStr != "" {
-			if startDate, err := time.Parse("2006-01-02", startDateStr); err == nil {
+			if startDate, err := time.ParseInLocation("2006-01-02", startDateStr, loc); err == nil {
 				query = query.Where("expenses.date >= ?", startDate)
 			}
 		}
 		if endDateStr != "" {
-			if endDate, err := time.Parse("2006-01-02", endDateStr); err == nil {
-				endDate = endDate.AddDate(0, 0, 1)
-				query = query.Where("expenses.date < ?", endDate)
+			if endDate, err := time.ParseInLocation("2006-01-02", endDateStr, loc); err == nil {
+				query = query.Where("expenses.date < ?", endDate.AddDate(0, 0, 1))
 			}
 		}
 	} else if year > 0 {
-		query = query.Where("EXTRACT(YEAR FROM expenses.date) = ?", year)
+		rangeStart := time.Date(year, time.January, 1, 0, 0, 0, 0, loc)
+		rangeEnd := rangeStart.AddDate(1, 0, 0)
 		if month > 0 && month <= 12 {
-			query = query.Where("EXTRACT(MONTH FROM expenses.date) = ?", month)
+			rangeStart = time.Date(year, time.Month(month), 1, 0, 0, 0, 0, loc)
+			rangeEnd = rangeStart.AddDate(0, 1, 0)
 		}
+		query = query.Where("expenses.date >= ? AND expenses.date < ?", rangeStart, rangeEnd)
 	}
 
 	if accountIDStr != "" {
@@ -129,6 +138,10 @@ func buildExpenseQuery(c *gin.Context, userID uuid.UUID) (*gorm.DB, expenseQuery
 		} else {
 			return nil, opts, err
 		}
+	}
+
+	if currencyParam != "" {
+		query = query.Where("expenses.currency = ?", currencyParam)
 	}
 
 	if tagsParam != "" {

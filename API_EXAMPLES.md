@@ -148,8 +148,12 @@ curl "{{base_url}}/api/accounts/ACCOUNT_ID/expenses?page=1&limit=20&year=2025&mo
   - `period` one of `today|week|month|year`
   - `startDate`, `endDate` (YYYY-MM-DD, inclusive)
   - `accountId`, `categoryId`
+  - `currency` (`INR|USD|SGD`) — totals/pagination respect it
   - `tags` (comma-separated; matches any overlap)
-  - `sort` one of `date` (default) or `updated`
+  - `sort` one of `date` (default; newest first, ties broken by creation time then id so pages never overlap) or `updated` (ties broken by id)
+  - Calendar boundaries (`period`, `startDate/endDate`, `year/month`) are evaluated in the
+    server's `APP_TIMEZONE` (default `Asia/Kolkata`), not UTC. Category `monthlySpent` uses
+    the same timezone for "current month".
 
 ```bash
 curl "{{base_url}}/api/expenses?page=1&limit=20&period=month&accountId=ACCOUNT_ID&categoryId=CATEGORY_ID&tags=food,subway&sort=updated" \

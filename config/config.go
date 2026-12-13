@@ -7,11 +7,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // embed zoneinfo: the distroless runtime image may not ship it
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
+	// Location is the user-facing timezone used for calendar boundaries
+	// (today/week/month/year periods, date-only ranges, monthly budgets).
+	Location *time.Location
 	Database DatabaseConfig
 	Server   ServerConfig
 	JWT      JWTConfig
@@ -58,7 +62,13 @@ func LoadConfig() error {
 		return fmt.Errorf("invalid JWT_EXPIRY: %w", err)
 	}
 
+	location, err := time.LoadLocation(getEnv("APP_TIMEZONE", "Asia/Kolkata"))
+	if err != nil {
+		return fmt.Errorf("invalid APP_TIMEZONE: %w", err)
+	}
+
 	AppConfig = &Config{
+		Location: location,
 		Database: DatabaseConfig{
 			Host:     getEnv("DB_HOST", "localhost"),
 			Port:     port,
@@ -166,4 +176,12 @@ func parseCSVEnv(value string) []string {
 		parsed = append(parsed, trimmed)
 	}
 	return parsed
+}
+
+// AppLocation returns the configured calendar timezone (UTC if config is not loaded).
+func AppLocation() *time.Location {
+	if AppConfig == nil || AppConfig.Location == nil {
+		return time.UTC
+	}
+	return AppConfig.Location
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/sooraj1002/expense-tracker/api/middleware"
+	"github.com/sooraj1002/expense-tracker/config"
 	"github.com/sooraj1002/expense-tracker/db"
 	"github.com/sooraj1002/expense-tracker/logger"
 	"github.com/sooraj1002/expense-tracker/models"
@@ -26,8 +27,9 @@ func loadCategoryResponses(userID uuid.UUID, categories []models.Category) ([]mo
 		return nil, err
 	}
 
-	now := time.Now().UTC()
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	loc := config.AppLocation()
+	now := time.Now().In(loc)
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
 	nextMonth := monthStart.AddDate(0, 1, 0)
 	spending := []categoryMonthlySpend{}
 	if err := db.DB.Model(&models.Expense{}).

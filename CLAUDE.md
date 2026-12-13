@@ -62,6 +62,7 @@ JWT_SECRET
 JWT_EXPIRY=24h
 ALLOWED_ORIGINS=http://localhost:3000,...
 ENVIRONMENT=development|production
+APP_TIMEZONE=Asia/Kolkata   # calendar boundaries for periods / date ranges / monthly budgets
 ```
 
 ## Development process
